@@ -27,6 +27,7 @@ class IngestReportRequest extends FormRequest
             'environment.url' => ['nullable', 'string', 'max:2048'],
             'environment.user_agent' => ['nullable', 'string', 'max:512'],
             'environment.release' => ['nullable', 'string', 'max:120'],
+            'environment.screenshot_failure' => ['nullable', 'string', 'in:script-blocked,script-timeout,render-error'],
 
             'error' => ['nullable', 'array'],
             'error.message' => ['nullable', 'string', 'max:2000'],

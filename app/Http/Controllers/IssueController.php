@@ -31,6 +31,8 @@ use App\Support\Issues\IssueQueryFilter;
 use App\Support\Reports\ReporterLink;
 use App\Support\Reports\SentryLinks;
 use App\Support\RichText\Mentions;
+use App\Support\Settings\Features;
+use App\Support\Tenancy\ProjectScope;
 use App\Support\Tenancy\Tenancy;
 use App\Support\Time\Duration;
 use Illuminate\Database\Eloquent\Builder;
@@ -49,6 +51,12 @@ class IssueController extends Controller
         private IssueQueryFilter $filter,
     ) {}
 
+    /** Resolved per call: a controller may outlive the request it was built for. */
+    private function scope(): ProjectScope
+    {
+        return app(ProjectScope::class);
+    }
+
     public function index(Request $request): Response
     {
         $this->authorize('viewAny', Issue::class);
@@ -60,6 +68,9 @@ class IssueController extends Controller
             // for, so an inline edit re-runs the issue query and nothing else.
             'issues' => fn () => $this->issues($request, $query, $this->layout($request)),
             'query' => $query->toArray(),
+            // Whether the sidebar's project choice is narrowing this list, so the page
+            // can say so: a filter nobody can see is the one that reads as missing work.
+            'scopedTo' => $this->scope()->appliesTo($query) ? $this->scope()->current()->only(['name', 'slug']) : null,
             'layout' => $this->layout($request),
             'groupBy' => $this->groupBy($request),
             'facets' => fn () => $this->facets(),
@@ -79,6 +90,8 @@ class IssueController extends Controller
             $this->isStaff($request->user()),
             fn (Builder $q) => $q->visibleToClient($request->user()),
         );
+
+        $query = $this->scope()->applyTo($query);
 
         $builder = $layout === 'board'
             ? $base()->whereIn('issues.id', $this->boardIds($base, $query, $request->user()))
@@ -226,7 +239,8 @@ class IssueController extends Controller
         // theirs to be shown — nor its existence confirmed by a different error.
         $project = $request->filled('project')
             ? Project::visibleTo($request->user())->where('slug', $request->string('project'))->firstOrFail()
-            : Project::active()->visibleTo($request->user())->orderBy('name')->firstOrFail();
+            : ($this->scope()->current()
+                ?? Project::active()->visibleTo($request->user())->orderBy('name')->firstOrFail());
 
         return Inertia::render('issues/create', [
             'project' => ['id' => $project->id, 'key' => $project->key, 'name' => $project->name, 'slug' => $project->slug],
@@ -273,7 +287,7 @@ class IssueController extends Controller
         // Client visibility is forced inside the action, so every entry point gets
         // it rather than only this one.
         $issue = DB::transaction(function () use ($action, $project, $request, $parent) {
-            $issue = $action->handle($project, collect($request->validated())->except('parent')->all(), $request->user());
+            $issue = $action->handle($project, collect($request->validated())->except(['parent', 'files'])->all(), $request->user());
 
             if ($parent !== null) {
                 $this->authorize('update', $parent);
@@ -282,6 +296,26 @@ class IssueController extends Controller
 
             return $issue;
         });
+
+        // The issue is the thing the person asked for; it stands even if a file is
+        // somehow refused after validation passed.
+        $failed = [];
+
+        foreach ($request->file('files', []) as $file) {
+            if ($reason = \App\Support\Attachments\AttachmentStore::refusal($file)) {
+                $failed[] = $file->getClientOriginalName().' ('.$reason.')';
+
+                continue;
+            }
+
+            $attachment = \App\Support\Attachments\AttachmentStore::store($file, $issue, $issue, $request->user());
+            $issue->recordEvent(\App\Enums\IssueEventType::AttachmentAdded, ['filename' => $attachment->filename], $request->user());
+        }
+
+        if ($failed !== []) {
+            return redirect()->route('issues.show', $issue)
+                ->with('error', "{$issue->key} created, but these files were not attached: ".implode(', ', $failed));
+        }
 
         // Added from a board column: stay on the board, where the card now is.
         if ($request->boolean('stay')) {
@@ -365,7 +399,7 @@ class IssueController extends Controller
              * hours at all. How long something took is an input to an invoice, not
              * a status update.
              */
-            'time' => $staff ? [
+            'time' => $staff && Features::enabled($workspace ?? app(Tenancy::class)->current(), 'time') ? [
                 'entries' => $issue->timeEntries()->with('user:id,name')->orderByDesc('spent_on')
                     ->orderByDesc('id')->get()
                     ->map(fn (TimeEntry $entry) => [
@@ -591,12 +625,42 @@ class IssueController extends Controller
 
         abort_if($changes === [], 422, 'No supported changes given.');
 
-        DB::transaction(function () use ($issues, $changes, $action, $request) {
+        // Statuses belong to one project, but the list offers one entry per *name*, so a
+        // selection that spans projects arrives with a single project's status id. Aim
+        // at the status of that name in each issue's own project instead, and refuse the
+        // whole batch up front, naming the projects, if one has none.
+        $statusByProject = null;
+
+        if (isset($changes['status_id'])) {
+            $chosen = Status::findOrFail((int) $changes['status_id']);
+            $issues->loadMissing('project');
+
+            $statusByProject = Status::query()
+                ->whereIn('project_id', $issues->pluck('project_id')->unique())
+                ->where('name', $chosen->name)
+                ->pluck('id', 'project_id');
+
+            $missing = $issues->pluck('project')->unique('id')
+                ->filter(fn ($project) => ! $statusByProject->has($project->id))
+                ->pluck('name');
+
+            if ($missing->isNotEmpty()) {
+                throw ValidationException::withMessages([
+                    'changes.status_id' => "No “{$chosen->name}” status in ".$missing->join(', ', ' or ').'. Nothing was changed.',
+                ]);
+            }
+        }
+
+        DB::transaction(function () use ($issues, $changes, $action, $request, $statusByProject) {
             foreach ($issues as $issue) {
                 // Authorised per issue: a bulk action is not a way around a policy.
                 $this->authorize('update', $issue);
 
-                $action->handle($issue, $changes, $request->user());
+                $own = $statusByProject
+                    ? [...$changes, 'status_id' => $statusByProject[$issue->project_id]]
+                    : $changes;
+
+                $action->handle($issue, $own, $request->user());
             }
         });
 

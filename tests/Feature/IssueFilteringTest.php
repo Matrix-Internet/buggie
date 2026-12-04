@@ -237,6 +237,62 @@ class IssueFilteringTest extends TestCase
     }
 
     #[Test]
+    public function a_bulk_status_change_lands_on_each_issues_own_project_status(): void
+    {
+        [$workspace, $owner] = $this->seedWorkspace();
+
+        [$keys, $webDone] = app(Tenancy::class)->run($workspace, function () {
+            $web = Project::where('slug', 'web')->firstOrFail();
+            $app = Project::where('slug', 'app')->firstOrFail();
+
+            $keys = Issue::open()->whereIn('project_id', [$web->id, $app->id])->pluck('key')->all();
+            $this->assertSame(2, Issue::whereIn('key', $keys)->pluck('project_id')->unique()->count());
+
+            return [$keys, $web->statuses()->where('name', 'Done')->firstOrFail()];
+        });
+
+        // The id the list sends is one project's; the other project has its own.
+        $this->actingAs($owner)
+            ->patch($this->workspaceUrl($workspace, '/issues/bulk'), [
+                'keys' => $keys,
+                'changes' => ['status_id' => $webDone->id],
+            ])
+            ->assertRedirect();
+
+        app(Tenancy::class)->run($workspace, function () use ($keys) {
+            foreach (Issue::with('status')->whereIn('key', $keys)->get() as $issue) {
+                $this->assertSame('Done', $issue->status->name);
+                $this->assertSame($issue->project_id, $issue->status->project_id);
+            }
+        });
+    }
+
+    #[Test]
+    public function a_bulk_status_change_is_refused_whole_when_a_project_has_no_such_status(): void
+    {
+        [$workspace, $owner] = $this->seedWorkspace();
+
+        [$keys, $webDone, $before] = app(Tenancy::class)->run($workspace, function () {
+            $web = Project::where('slug', 'web')->firstOrFail();
+            $app = Project::where('slug', 'app')->firstOrFail();
+            $app->statuses()->where('name', 'Done')->update(['name' => 'Shipped']);
+
+            $keys = Issue::open()->whereIn('project_id', [$web->id, $app->id])->pluck('key')->all();
+
+            return [$keys, $web->statuses()->where('name', 'Done')->firstOrFail(), Issue::whereIn('key', $keys)->pluck('status_id', 'key')->all()];
+        });
+
+        $this->actingAs($owner)
+            ->patch($this->workspaceUrl($workspace, '/issues/bulk'), [
+                'keys' => $keys,
+                'changes' => ['status_id' => $webDone->id],
+            ])
+            ->assertSessionHasErrors('changes.status_id');
+
+        $this->assertSame($before, app(Tenancy::class)->run($workspace, fn () => Issue::whereIn('key', $keys)->pluck('status_id', 'key')->all()));
+    }
+
+    #[Test]
     public function bulk_updates_cannot_reach_another_workspace(): void
     {
         [$workspace, $owner] = $this->seedWorkspace();
@@ -259,5 +315,28 @@ class IssueFilteringTest extends TestCase
             IssuePriority::None,
             app(Tenancy::class)->run($globex, fn () => $theirs->fresh()->priority),
         );
+    }
+
+    #[Test]
+    public function created_and_closed_take_a_date_range_and_status_a_name(): void
+    {
+        [$workspace, $owner] = $this->workspaceWithMember(slug: 'acme');
+
+        app(Tenancy::class)->run($workspace, function () use ($owner) {
+            $project = Project::factory()->create(['key' => 'WEB', 'slug' => 'web', 'name' => 'Web']);
+            $old = Issue::factory()->create(['project_id' => $project->id, 'created_at' => '2026-01-10 12:00:00']);
+            $new = Issue::factory()->create(['project_id' => $project->id, 'created_at' => '2026-03-05 23:59:00']);
+            $filter = fn (string $q) => app(\App\Support\Issues\IssueQueryFilter::class)
+                ->apply(Issue::query(), \App\Support\Issues\IssueQuery::parse($q), $owner)
+                ->pluck('id')->all();
+
+            // created: alone means "ever", not "still open".
+            $this->assertSame([$new->id], $filter('created:2026-03-01..2026-03-05'));
+            $this->assertEqualsCanonicalizing([$old->id, $new->id], $filter('created:2026-01-01..'));
+            $this->assertSame([$old->id], $filter('created:2026-01-10'));
+            // Not a date: matches nothing rather than everything.
+            $this->assertSame([], $filter('created:soon'));
+            $this->assertSame([], $filter('status:"No Such Status"'));
+        });
     }
 }

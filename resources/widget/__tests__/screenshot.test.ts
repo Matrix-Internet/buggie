@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { capture } from '../screenshot';
+import { capture, captureFailure } from '../screenshot';
 
 /**
  * The ordering test.
@@ -41,6 +41,12 @@ describe('capture', () => {
         expect(document.getElementById('buggie-mask-style')).toBeNull();
     });
 
+    it('reports no failure when the capture works', async () => {
+        await capture(document.createElement('div'));
+
+        expect(captureFailure()).toBeNull();
+    });
+
     it('unmasks even when rasterising throws', async () => {
         // A half-masked host application would be a worse bug than a missing
         // screenshot: the customer's own users would see it.
@@ -52,6 +58,7 @@ describe('capture', () => {
 
         expect(document.querySelectorAll('[data-buggie-masked]')).toHaveLength(0);
         expect(document.getElementById('buggie-mask-style')).toBeNull();
+        expect(captureFailure()).toBe('render-error');
     });
 
     it('hides the widget itself, then puts it back', async () => {

@@ -9,10 +9,13 @@ use App\Enums\ReportState;
 use App\Models\Issue;
 use App\Models\Project;
 use App\Models\Report;
+use App\Support\Issues\Assignable;
 use App\Support\Reports\SentryLinks;
+use App\Support\Tenancy\ProjectScope;
 use App\Support\Tenancy\Tenancy;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
@@ -23,15 +26,28 @@ class ReportController extends Controller
 {
     public function __construct(private Tenancy $tenancy) {}
 
+    /** Resolved per call: a controller may outlive the request it was built for. */
+    private function scope(): ProjectScope
+    {
+        return app(ProjectScope::class);
+    }
+
     public function index(Request $request): Response
     {
         $this->authorize('viewAny', Report::class);
 
+        // The sidebar's project choice, unless the page was asked for one explicitly;
+        // "all" is the page's own way of saying every project despite it.
+        $slug = $request->filled('project')
+            ? $request->string('project')->toString()
+            : $this->scope()->current()?->slug;
+        $slug = $slug === 'all' ? null : $slug;
+
         $reports = Report::awaitingTriage()
-            ->with('project:id,key,name,slug,settings')
+            ->with('project:id,key,name,slug,settings,default_assignee_id')
             ->when(
-                $request->filled('project'),
-                fn ($q) => $q->whereHas('project', fn ($p) => $p->where('slug', $request->string('project'))),
+                $slug,
+                fn ($q) => $q->whereHas('project', fn ($p) => $p->where('slug', $slug)),
             )
             ->oldest()
             ->limit(200)
@@ -47,7 +63,7 @@ class ReportController extends Controller
         return Inertia::render('reports/index', [
             'reports' => $grouped,
             'projects' => Project::active()->orderBy('name')->get(['id', 'name', 'key', 'slug']),
-            'filters' => ['project' => $request->string('project')->toString() ?: null],
+            'filters' => ['project' => $slug ?: null],
             'priorities' => IssuePriority::options(),
             'types' => IssueType::options(),
             'members' => $this->tenancy->currentOrFail()->members()
@@ -60,8 +76,8 @@ class ReportController extends Controller
             'clientIssues' => Issue::forTriage()
                 ->with(['project:id,key,name,slug', 'reporter:id,name', 'status:id,name,color,category'])
                 ->when(
-                    $request->filled('project'),
-                    fn ($q) => $q->whereHas('project', fn ($p) => $p->where('slug', $request->string('project'))),
+                    $slug,
+                    fn ($q) => $q->whereHas('project', fn ($p) => $p->where('slug', $slug)),
                 )
                 ->oldest()
                 ->limit(100)
@@ -86,7 +102,7 @@ class ReportController extends Controller
             'title' => ['nullable', 'string', 'max:255'],
             'priority' => ['nullable', Rule::in(array_column(IssuePriority::cases(), 'value'))],
             'type' => ['nullable', Rule::in(array_column(IssueType::cases(), 'value'))],
-            'assignee_id' => ['nullable', \App\Support\Issues\Assignable::rule($this->tenancy->id())],
+            'assignee_id' => ['nullable', Assignable::rule($this->tenancy->id())],
             'also' => ['array'],          // sibling reports in the same fingerprint group
             'also.*' => ['integer'],
         ]);
@@ -164,7 +180,7 @@ class ReportController extends Controller
      * crafted payload cannot reach reports outside the group or the workspace.
      *
      * @param  array<int, int>  $ids
-     * @return \Illuminate\Support\Collection<int, Report>
+     * @return Collection<int, Report>
      */
     private function siblings(Report $report, array $ids)
     {
@@ -190,6 +206,8 @@ class ReportController extends Controller
             'title' => $report->title,
             'body' => $report->body,
             'project' => $report->project->only(['key', 'name', 'slug']),
+            // Pre-selects the assignee on the accept form.
+            'default_assignee_id' => $report->project->default_assignee_id,
             'reporter' => [
                 'name' => $report->reporter_name,
                 'email' => $report->reporter_email,

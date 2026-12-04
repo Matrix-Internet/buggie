@@ -54,6 +54,7 @@ export default function IssuesIndex({
     groupBy,
     facets,
     views,
+    scopedTo,
 }: {
     issues: IssueRow[];
     query: ParsedQuery;
@@ -61,6 +62,8 @@ export default function IssuesIndex({
     groupBy: GroupBy;
     facets?: Facets;
     views: SavedView[];
+    /** The sidebar's project choice, when it is narrowing this list. */
+    scopedTo?: { name: string; slug: string } | null;
 }) {
     const { auth } = usePage<SharedProps>().props;
     const editable = auth.role !== 'client';
@@ -153,13 +156,13 @@ export default function IssuesIndex({
      * drop the first card into.
      */
     const boardProjects = useMemo(() => {
-        const include = query.include.project ?? [];
+        const include = scopedTo ? [scopedTo.slug] : (query.include.project ?? []);
         const exclude = query.exclude.project ?? [];
 
         return (facets?.projects ?? []).filter(
             (p) => (include.length === 0 || include.includes(p.slug)) && !exclude.includes(p.slug),
         );
-    }, [facets, query]);
+    }, [facets, query, scopedTo]);
 
     const workflow = useMemo(() => {
         if (groupBy !== 'status') return [];
@@ -469,6 +472,21 @@ export default function IssuesIndex({
         <AppLayout title="Issues" actions={actions} views={views} activeQuery={query.query}>
             <Head title="Issues" />
 
+            {scopedTo && (
+                <div className="flex items-center gap-2 border-b border-border bg-accent-soft px-4 py-1.5 text-xs text-accent">
+                    <span>
+                        Showing <strong>{scopedTo.name}</strong> only.
+                    </span>
+                    <button
+                        type="button"
+                        className="underline"
+                        onClick={() => router.put('/project-scope', { project: '' }, { preserveScroll: true })}
+                    >
+                        Show all projects
+                    </button>
+                </div>
+            )}
+
             <QueryBar ref={searchRef} query={query} facets={facets} onChange={navigate}>
                 <SaveViewButton query={query.query} layout={layout} groupBy={groupBy} />
 
@@ -480,7 +498,7 @@ export default function IssuesIndex({
                 <a
                     href={`/issues/export${query.query ? `?q=${encodeURIComponent(query.query)}` : ''}`}
                     title="Download these issues as CSV"
-                    className="flex items-center gap-1.5 rounded-lg border border-border px-2 py-1 text-xs text-ink-muted transition hover:text-ink"
+                    className="flex items-center gap-1.5 rounded-lg border border-border px-2 py-1 text-xs text-ink-muted transition hover:border-border-strong hover:bg-raised hover:text-ink"
                 >
                     <Download className="size-3.5" />
                     Export
@@ -491,11 +509,21 @@ export default function IssuesIndex({
                     <Link
                         href={query.include.project?.length === 1 ? `/projects/${query.include.project[0]}/import` : '/import'}
                         title="Create or update issues from a spreadsheet"
-                        className="flex items-center gap-1.5 rounded-lg border border-border px-2 py-1 text-xs text-ink-muted transition hover:text-ink"
+                        className="flex items-center gap-1.5 rounded-lg border border-border px-2 py-1 text-xs text-ink-muted transition hover:border-border-strong hover:bg-raised hover:text-ink"
                     >
                         <Upload className="size-3.5" />
                         Import
                     </Link>
+                )}
+
+                {editable && selected.size === 0 && rows.length > 1 && (
+                    <button
+                        type="button"
+                        onClick={() => setSelected(new Set(rows.map((row) => row.key)))}
+                        className="rounded-lg border border-border px-2 py-1 text-xs text-ink-muted transition hover:border-border-strong hover:bg-raised hover:text-ink"
+                    >
+                        Select all
+                    </button>
                 )}
 
                 <span className="text-xs text-ink-subtle">
@@ -555,6 +583,16 @@ export default function IssuesIndex({
                             ))
                         }
                     </BulkMenu>
+
+                    {selected.size < rows.length && (
+                        <button
+                            type="button"
+                            onClick={() => setSelected(new Set(rows.map((row) => row.key)))}
+                            className="text-accent hover:underline"
+                        >
+                            Select all {rows.length}
+                        </button>
+                    )}
 
                     <button
                         type="button"
@@ -992,7 +1030,7 @@ function SaveViewButton({
             <button
                 type="button"
                 onClick={() => setNaming(true)}
-                className="flex items-center gap-1.5 rounded-lg border border-border px-2 py-1 text-xs text-ink-muted transition hover:text-ink"
+                className="flex items-center gap-1.5 rounded-lg border border-border px-2 py-1 text-xs text-ink-muted transition hover:border-border-strong hover:bg-raised hover:text-ink"
             >
                 <Bookmark className="size-3" />
                 Save view
