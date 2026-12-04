@@ -24,6 +24,7 @@ use App\Http\Controllers\InstanceAccessRequestController;
 use App\Http\Controllers\InstanceSettingsController;
 use App\Http\Controllers\InvitationController;
 use App\Http\Controllers\IssueController;
+use App\Http\Controllers\IssueBriefController;
 use App\Http\Controllers\IssueExportController;
 use App\Http\Controllers\IssueLookupController;
 use App\Http\Controllers\IssueParentController;
@@ -278,6 +279,9 @@ Route::domain('{workspace}.'.$host)
             ->name('issues.force-delete');
 
         Route::resource('issues', IssueController::class)->except('edit');
+
+        Route::get('issues/{issue}/brief', IssueBriefController::class)
+            ->name('issues.brief');
 
         Route::post('issues/{issue}/attachments', [AttachmentController::class, 'store'])
             ->name('attachments.store');
