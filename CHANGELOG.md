@@ -12,6 +12,11 @@ today you are running `main`, which is honest rather than ideal — see
 
 ### Added
 
+- **Updating without Docker.** `deploy/update-baremetal.sh` updates an install that runs
+  on the host (PHP-FPM, supervisor, cron): backup, maintenance mode, code, Composer,
+  assets, migrations, caches, worker restart and PHP-FPM reload, in that order, as the
+  checkout's owner. It stays in maintenance mode if a step fails. See "Without Docker"
+  under Upgrading in `docs/SELF_HOSTING.md`.
 - **Audit log** (Settings → Audit log, owners and admins). Every create, change and
   delete on projects, issues, comments, labels, statuses, webhooks, keys and the rest is
   recorded with who did it and what it was before and after, plus sign-ins, membership
@@ -287,6 +292,11 @@ today you are running `main`, which is honest rather than ideal — see
 
 ### Fixed
 
+- **Screenshots on sites using modern CSS colours.** html2canvas 1.4.1 throws on the
+  first `oklab()`, `oklch()` or `lab()` it meets, so on Tailwind 4 and current
+  WordPress themes the reporter said "Screenshot unavailable" every time. The widget
+  now loads html2canvas-pro 1.6.7, a maintained fork with the same API, from your own
+  domain first and jsDelivr second (pinned by hash), instead of cdnjs.
 - **Deleting a workspace cancels its subscription.** It used to leave the Stripe
   subscription renewing. If Stripe cannot confirm the cancellation, nothing is deleted.
 - **Spaces around formatting survive saving.** Text straight after bold, a link, code
