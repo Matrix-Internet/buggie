@@ -22,33 +22,69 @@ const LOAD_TIMEOUT_MS = 6000;
 
 type Html2Canvas = (element: HTMLElement, options?: Record<string, unknown>) => Promise<HTMLCanvasElement>;
 
-let loading: Promise<Html2Canvas | null> | null = null;
+/** Why there is no picture, in words short enough to send with the report. */
+export type CaptureFailure = 'script-blocked' | 'script-timeout' | 'render-error';
 
-function load(): Promise<Html2Canvas | null> {
+let loading: Promise<Html2Canvas | null> | null = null;
+let failure: CaptureFailure | null = null;
+
+/** The reason the last capture produced nothing, or null if it did not fail. */
+export function captureFailure(): CaptureFailure | null {
+    return failure;
+}
+
+function injectScript(src: string, integrity?: string): Promise<Html2Canvas | CaptureFailure> {
+    return new Promise((resolve) => {
+        const timer = setTimeout(() => resolve('script-timeout'), LOAD_TIMEOUT_MS);
+
+        const script = document.createElement('script');
+        script.src = src;
+        if (integrity) {
+            script.integrity = integrity;
+            script.crossOrigin = 'anonymous';
+        }
+        script.onload = () => {
+            clearTimeout(timer);
+            const loaded = (window as unknown as { html2canvas?: Html2Canvas }).html2canvas;
+            resolve(loaded ?? 'script-blocked');
+        };
+        // A strict CSP in the host app lands here, as does a filter or a 404.
+        script.onerror = () => {
+            clearTimeout(timer);
+            resolve('script-blocked');
+        };
+        document.head.appendChild(script);
+    });
+}
+
+/**
+ * Our own origin first, then the pinned CDN copy. A customer who has let our widget
+ * script run has already let our origin in; the CDN is the fallback for a bundle
+ * deployed without the file beside it.
+ */
+function load(endpoint: string): Promise<Html2Canvas | null> {
     const existing = (window as unknown as { html2canvas?: Html2Canvas }).html2canvas;
     if (existing) return Promise.resolve(existing);
 
     if (!loading) {
-        loading = new Promise<Html2Canvas | null>((resolve) => {
-            const settle = (value: Html2Canvas | null) => resolve(value);
-            const timer = setTimeout(() => settle(null), LOAD_TIMEOUT_MS);
+        loading = (async () => {
+            let result = await injectScript(`${endpoint}/widget/html2canvas-1.4.1.min.js`);
+            if (typeof result === 'string') {
+                const own = result;
+                result = await injectScript(HTML2CANVAS_SRC, HTML2CANVAS_INTEGRITY);
+                // Report the first failure if both fail: it is the one we control.
+                if (typeof result === 'string') result = own;
+            }
 
-            const script = document.createElement('script');
-            script.src = HTML2CANVAS_SRC;
-            script.integrity = HTML2CANVAS_INTEGRITY;
-            script.crossOrigin = 'anonymous';
-            script.onload = () => {
-                clearTimeout(timer);
-                settle((window as unknown as { html2canvas?: Html2Canvas }).html2canvas ?? null);
-            };
-            // A strict CSP in the host app will block this. The reporter still works;
-            // it just has no image, which is why the form never depends on one.
-            script.onerror = () => {
-                clearTimeout(timer);
-                settle(null);
-            };
-            document.head.appendChild(script);
-        });
+            if (typeof result === 'string') {
+                failure = result;
+                console.warn(`[buggie] Screenshot unavailable (${result}). Check the page's Content-Security-Policy allows script-src ${endpoint}.`);
+                loading = null; // a later open may succeed, e.g. after a flaky network
+                return null;
+            }
+
+            return result;
+        })();
     }
 
     return loading;
@@ -60,8 +96,9 @@ function load(): Promise<Html2Canvas | null> {
  * `hide` is the widget's own root, hidden during capture so the reporter photographs
  * their app rather than our panel.
  */
-export async function capture(hide: HTMLElement): Promise<HTMLCanvasElement | null> {
-    const html2canvas = await load();
+export async function capture(hide: HTMLElement, endpoint = ''): Promise<HTMLCanvasElement | null> {
+    failure = null;
+    const html2canvas = await load(endpoint);
     if (!html2canvas) return null;
 
     const previousVisibility = hide.style.visibility;
@@ -116,7 +153,9 @@ export async function capture(hide: HTMLElement): Promise<HTMLCanvasElement | nu
         clean.getContext('2d')?.drawImage(canvas, 0, 0);
 
         return clean;
-    } catch {
+    } catch (error) {
+        failure = 'render-error';
+        console.warn('[buggie] Screenshot unavailable (render-error).', error);
         return null;
     } finally {
         unmask();

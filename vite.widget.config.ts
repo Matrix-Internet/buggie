@@ -1,3 +1,4 @@
+import { copyFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 
 /**
@@ -6,6 +7,18 @@ import { defineConfig } from 'vite';
  * pages and it must keep working across our deploys.
  */
 export default defineConfig({
+    plugins: [
+        {
+            // html2canvas is served beside the bundle, not inside it: the reporter
+            // fetches it only when opened, and from our own origin first, because a
+            // customer's CSP that admits our script has already admitted that origin.
+            name: 'buggie-html2canvas',
+            closeBundle() {
+                copyFileSync('node_modules/html2canvas/dist/html2canvas.min.js', 'public/widget/html2canvas-1.4.1.min.js');
+            },
+        },
+    ],
+
     // Without this, Vite copies the whole of public/ into the output directory —
     // which, since the output lives inside public/, means public/widget/public.
     publicDir: false,

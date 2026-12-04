@@ -1,5 +1,5 @@
 import { environment, getConsole, getError, getNetwork } from './capture';
-import { attachAnnotator, capture, toBlob, type Tool } from './screenshot';
+import { attachAnnotator, capture, captureFailure, toBlob, type Tool } from './screenshot';
 import { markReported, sentryContext } from './sentry';
 
 export interface WidgetConfig {
@@ -258,7 +258,7 @@ export class Widget {
         if (!slot) return;
 
         await new Promise((resolve) => setTimeout(resolve, 50));
-        const canvas = await capture(this.host);
+        const canvas = await capture(this.host, this.config.endpoint);
 
         if (!canvas) {
             slot.innerHTML = '<p class="hint">Screenshot unavailable on this page.</p>';
@@ -485,6 +485,8 @@ export class Widget {
                     environment: {
                         ...environment(this.release),
                         identity: scrubIdentity(this.identity),
+                        // Why there is no picture, so support can see it in triage.
+                        screenshot_failure: this.canvas ? undefined : captureFailure() ?? undefined,
                         // Absent unless Sentry is on the page; see sentry.ts.
                         sentry: sentryContext() ?? undefined,
                     },
