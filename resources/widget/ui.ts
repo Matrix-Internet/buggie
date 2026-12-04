@@ -30,6 +30,9 @@ export interface Identity {
     [key: string]: unknown;
 }
 
+/** How long the reporter has to set the page up before a retake is taken. */
+export const RETAKE_DELAY_SECONDS = 3;
+
 /** Scoped in a shadow root so the host application's CSS cannot reach it, or it us. */
 const STYLES = `
 :host { all: initial; }
@@ -74,12 +77,27 @@ canvas { width: 100%; border: 1px solid #e2e8f0; border-radius: 8px; cursor: cro
   position: sticky; top: 8px; bottom: 40px; z-index: 1; height: 0;
   display: flex; justify-content: flex-end; align-items: flex-start; pointer-events: none;
 }
+.expand-dock { gap: 6px; }
 .expand {
   margin: 8px 8px 0 0; pointer-events: auto;
   box-shadow: 0 2px 8px rgba(0,0,0,.25);
   display: flex; align-items: center; gap: 4px;
   padding: 4px 8px; border: 0; border-radius: 6px;
   background: rgba(15,23,42,.82); color: #fff; font-size: 11px; cursor: pointer;
+}
+
+/* Shown while the panel is out of the way for a retake: the reporter gets a few
+   seconds to arrange the page, and a way out. Over everything, centred, clear of the
+   bottom edge on a phone. */
+.pill {
+  position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
+  z-index: 2147483000; display: flex; align-items: center; gap: 12px;
+  padding: 10px 14px; border-radius: 999px; background: rgba(15,23,42,.92); color: #fff;
+  font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.35); white-space: nowrap;
+}
+.pill button {
+  border: 0; border-radius: 999px; background: rgba(255,255,255,.18); color: #fff;
+  padding: 4px 10px; font-size: 12px; cursor: pointer;
 }
 
 /* Annotating a 1600px screenshot inside a 380px panel is unusable, so the editor
@@ -141,6 +159,9 @@ export class Widget {
     private canvas: HTMLCanvasElement | null = null;
     private tool: Tool = 'box';
     private annotatorAttached = false;
+    /** Whether the reporter has drawn on the current image: a retake would lose it. */
+    private annotated = false;
+    private retaking = false;
 
     identity: Identity = {};
     /** Set when the key is anonymous: later identify() calls are ignored too. */
@@ -257,6 +278,9 @@ export class Widget {
         const slot = this.root.querySelector('.shot') as HTMLElement | null;
         if (!slot) return;
 
+        // Once, here: the image under it changes on a retake, the slot does not.
+        slot.addEventListener('click', () => this.openEditor());
+
         await new Promise((resolve) => setTimeout(resolve, 50));
         const canvas = await capture(this.host, this.config.endpoint);
 
@@ -265,19 +289,37 @@ export class Widget {
             return;
         }
 
+        this.renderShot(slot, canvas, panel);
+    }
+
+    /**
+     * Put a captured image in the panel, with the buttons that act on it.
+     *
+     * The preview is a button into the editor; the drawing happens there, where the
+     * image is big enough to aim at. The buttons sit in a sticky strip ahead of the
+     * image, so they float over it and never scroll out of reach.
+     */
+    private renderShot(slot: HTMLElement, canvas: HTMLCanvasElement, panel: HTMLElement) {
         this.canvas = canvas;
+        this.annotated = false;
+        this.annotatorAttached = false;
         slot.innerHTML = '';
 
-        // The preview is a button into the editor; the drawing happens there, where
-        // the image is big enough to aim at. The button sits in a sticky strip ahead
-        // of the image, so it floats over it and never scrolls out of reach.
         const dock = document.createElement('div');
         dock.className = 'expand-dock';
+
+        const retake = document.createElement('button');
+        retake.type = 'button';
+        retake.className = 'expand';
+        retake.textContent = '↻ Retake';
+        dock.appendChild(retake);
+
         const expand = document.createElement('button');
         expand.type = 'button';
         expand.className = 'expand';
         expand.textContent = '✎ Mark up';
         dock.appendChild(expand);
+
         slot.appendChild(dock);
         slot.appendChild(canvas);
 
@@ -286,9 +328,92 @@ export class Widget {
         hint.textContent = 'Tap the image to highlight a problem or hide anything private.';
         slot.appendChild(hint);
 
-        const open = () => this.openEditor();
-        expand.addEventListener('click', (e) => { e.stopPropagation(); open(); });
-        slot.addEventListener('click', open);
+        expand.addEventListener('click', (e) => { e.stopPropagation(); this.openEditor(); });
+
+        // A retake throws the marks away, so the first press only asks. It asks by
+        // changing the button rather than with confirm(): a dialog is blocked inside
+        // some embedded pages, and a blocked dialog reads as a button that does nothing.
+        let armed: ReturnType<typeof setTimeout> | null = null;
+        retake.addEventListener('click', (e) => {
+            e.stopPropagation();
+
+            if (this.annotated && armed === null) {
+                retake.textContent = 'Discard marks?';
+                armed = setTimeout(() => {
+                    armed = null;
+                    retake.textContent = '↻ Retake';
+                }, 3000);
+                return;
+            }
+
+            if (armed !== null) clearTimeout(armed);
+            void this.retake(slot, panel);
+        });
+    }
+
+    /**
+     * Take the screenshot again, after the reporter has had a moment to get the page
+     * into the state they mean.
+     *
+     * The first capture is taken the instant the panel opens, which is the wrong
+     * moment for a bug that needs a menu open or the page scrolled somewhere, and on a
+     * phone the panel covers the very thing they would be arranging. So the panel
+     * steps aside, a short countdown runs, and it comes back with the new image. What
+     * they typed stays where it is: the panel is hidden, not rebuilt.
+     *
+     * Timeouts, not requestAnimationFrame, for the reason given in show(). A failed
+     * retake keeps the earlier image rather than leaving the report with none.
+     */
+    private async retake(slot: HTMLElement, panel: HTMLElement) {
+        if (this.retaking) return;
+        this.retaking = true;
+
+        panel.style.display = 'none';
+
+        const pill = document.createElement('div');
+        pill.className = 'pill';
+        pill.setAttribute('role', 'status');
+        const label = document.createElement('span');
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.textContent = 'Cancel';
+        pill.append(label, cancel);
+        this.root.appendChild(pill);
+
+        let cancelled = false;
+        cancel.addEventListener('click', () => { cancelled = true; });
+
+        for (let remaining = RETAKE_DELAY_SECONDS; remaining > 0 && !cancelled; remaining--) {
+            label.textContent = `Screenshot in ${remaining}… set up the page`;
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+
+        pill.remove();
+
+        let canvas: HTMLCanvasElement | null = null;
+
+        if (!cancelled && this.open) {
+            // The beat the first capture takes: our own UI must be gone before it runs.
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            canvas = await capture(this.host, this.config.endpoint);
+        }
+
+        panel.style.display = '';
+        this.retaking = false;
+
+        // Closed meanwhile, or cancelled: nothing to show.
+        if (!this.open || cancelled) return;
+
+        if (!canvas) {
+            slot.querySelector('.retake-note')?.remove();
+            const note = document.createElement('p');
+            note.className = 'hint retake-note';
+            note.textContent = 'Could not retake the screenshot, so the earlier one is kept.';
+            slot.appendChild(note);
+            return;
+        }
+
+        this.renderShot(slot, canvas, panel);
     }
 
     /**
@@ -375,7 +500,7 @@ export class Widget {
         // Listeners live on the canvas, which outlives the overlay — attaching on
         // every open would draw one rectangle per time it had been opened.
         if (!this.annotatorAttached) {
-            attachAnnotator(canvas, () => this.tool);
+            attachAnnotator(canvas, () => this.tool, () => { this.annotated = true; });
             this.annotatorAttached = true;
         }
     }
