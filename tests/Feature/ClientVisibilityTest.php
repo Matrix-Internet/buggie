@@ -77,6 +77,56 @@ class ClientVisibilityTest extends TestCase
     }
 
     #[Test]
+    public function a_clients_brief_and_export_leave_out_internal_notes_and_diagnostics(): void
+    {
+        [$workspace, $staff, $client, $project, $issue] = $this->scenario();
+
+        app(Tenancy::class)->run($workspace, function () use ($issue, $staff, $project) {
+            app(AddComment::class)->handle($issue, ['body' => $this->doc('Dave broke the migration again'), 'is_internal' => true], $staff);
+            app(AddComment::class)->handle($issue, ['body' => $this->doc('We are looking into this now'), 'is_internal' => false], $staff);
+
+            \App\Models\Report::factory()->withError('SECRET_STACK_MESSAGE')->create([
+                'project_id' => $project->id,
+                'issue_id' => $issue->id,
+                'console' => [['level' => 'error', 'message' => 'SECRET_CONSOLE_LINE']],
+            ]);
+        });
+
+        $one = $this->actingAs($client)
+            ->get($this->workspaceUrl($workspace, "/issues/{$issue->key}/brief"))
+            ->assertOk()
+            ->getContent();
+
+        \ob_start();
+        $this->actingAs($client)
+            ->get($this->workspaceUrl($workspace, '/issues/export?format=md'))
+            ->assertOk()
+            ->sendContent();
+        $bulk = (string) \ob_get_clean();
+
+        foreach ([$one, $bulk] as $text) {
+            $this->assertStringContainsString('We are looking into this now', $text);
+            $this->assertStringNotContainsString('Dave broke the migration', $text);
+            $this->assertStringNotContainsString('SECRET_STACK_MESSAGE', $text);
+            $this->assertStringNotContainsString('SECRET_CONSOLE_LINE', $text);
+            $this->assertStringNotContainsString("What the reporter's browser saw", $text);
+            $this->assertStringNotContainsString($staff->name, $text);
+        }
+    }
+
+    #[Test]
+    public function a_client_cannot_fetch_the_brief_of_an_issue_not_shared_with_them(): void
+    {
+        [$workspace, , $client, $project] = $this->scenario();
+
+        $hidden = app(Tenancy::class)->run($workspace, fn () => Issue::factory()->create(['project_id' => $project->id]));
+
+        $this->actingAs($client)
+            ->get($this->workspaceUrl($workspace, "/issues/{$hidden->key}/brief"))
+            ->assertNotFound();
+    }
+
+    #[Test]
     public function a_client_cannot_post_an_internal_note(): void
     {
         [$workspace, , $client, , $issue] = $this->scenario();

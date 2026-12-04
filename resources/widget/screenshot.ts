@@ -190,7 +190,7 @@ export type Tool = 'box' | 'blur';
  * This is the single highest-value part of the whole capture: a screenshot with a red
  * box around the broken thing is worth more than three paragraphs of description.
  */
-export function attachAnnotator(canvas: HTMLCanvasElement, getTool: () => Tool) {
+export function attachAnnotator(canvas: HTMLCanvasElement, getTool: () => Tool, onMark?: () => void) {
     const context = canvas.getContext('2d');
     if (!context) return;
 
@@ -246,6 +246,7 @@ export function attachAnnotator(canvas: HTMLCanvasElement, getTool: () => Tool) 
         const end = position(event);
         context.putImageData(snapshot, 0, 0);
         draw(context, start, end, getTool(), false);
+        onMark?.();
 
         start = null;
         snapshot = null;

@@ -7,6 +7,7 @@ use App\Models\Issue;
 use App\Models\Project;
 use App\Models\Workspace;
 use App\Support\Issues\AuthorLabel;
+use App\Support\Issues\IssueBrief;
 use App\Support\Issues\IssueQuery;
 use App\Support\Issues\IssueQueryFilter;
 use App\Support\Tenancy\Tenancy;
@@ -73,6 +74,12 @@ class IssueExportController extends Controller
             ->unique('key')
             ->values();
 
+        $format = $request->string('format')->toString();
+
+        if (in_array($format, ['md', 'jsonl'], true)) {
+            return $this->brief($this->filter->apply($builder, $query, $user), $format, $staff);
+        }
+
         $builder = $this->filter->apply($builder, $query, $user)
             ->with([
                 'status:id,name,category',
@@ -127,6 +134,44 @@ class IssueExportController extends Controller
             fclose($out);
         }, $filename, [
             'Content-Type' => 'text/csv; charset=UTF-8',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    /**
+     * The same issues as full text rather than columns: description, discussion and,
+     * for staff, what the reporter's browser saw. `md` is one document to read or hand
+     * to an agent; `jsonl` is one JSON object per line, for a script that would rather
+     * not parse Markdown. Both come from IssueBrief, so they cannot disagree with the
+     * copy button on the issue page about what a given reader may see.
+     */
+    private function brief(Builder $builder, string $format, bool $staff): StreamedResponse
+    {
+        $workspace = $this->tenancy->currentOrFail();
+        $brief = new IssueBrief($workspace, $staff);
+        $markdown = $format === 'md';
+
+        $builder->with($brief->relations())->orderBy('id');
+
+        return response()->streamDownload(function () use ($builder, $brief, $markdown) {
+            $out = fopen('php://output', 'w');
+            $first = true;
+
+            // Smaller than the CSV's chunks: each issue carries its whole conversation.
+            $builder->chunk(100, function ($issues) use ($out, $brief, $markdown, &$first) {
+                foreach ($issues as $issue) {
+                    if ($markdown) {
+                        fwrite($out, ($first ? '' : "\n---\n\n").$brief->toMarkdown($issue));
+                    } else {
+                        fwrite($out, json_encode($brief->toArray($issue), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)."\n");
+                    }
+                    $first = false;
+                }
+            });
+
+            fclose($out);
+        }, 'buggie-issues-'.now()->format('Y-m-d').($markdown ? '.md' : '.jsonl'), [
+            'Content-Type' => ($markdown ? 'text/markdown' : 'application/x-ndjson').'; charset=UTF-8',
             'X-Content-Type-Options' => 'nosniff',
         ]);
     }

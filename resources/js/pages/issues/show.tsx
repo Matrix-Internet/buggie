@@ -31,7 +31,7 @@ import type {
 import type { RequestPayload } from '@inertiajs/core';
 import { Head, Link, router, usePage } from '@inertiajs/react';
 import type { JSONContent } from '@tiptap/react';
-import { Copy, Eye, EyeOff, Lock, Plus, Tag, Timer, Trash2, X } from 'lucide-react';
+import { Check, Copy, Eye, EyeOff, Lock, Plus, Tag, Timer, Trash2, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 
 /** Whoever wrote or did something, as the reader is allowed to see them. */
@@ -860,6 +860,39 @@ function SidebarRow({
     );
 }
 
+/**
+ * Puts the issue on the clipboard as Markdown: description, discussion and, for staff,
+ * what the reporter's browser saw. Fetched from the server so the text is built for
+ * this reader by the same rules as the export, not reassembled from page props.
+ */
+function CopyForAgent({ issueKey }: { issueKey: string }) {
+    const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
+
+    async function copy() {
+        try {
+            const response = await fetch(`/issues/${issueKey}/brief`, {
+                headers: { Accept: 'text/markdown' },
+                credentials: 'same-origin',
+            });
+            if (!response.ok) throw new Error(String(response.status));
+            await navigator.clipboard.writeText(await response.text());
+            setState('copied');
+        } catch {
+            setState('failed');
+        }
+        setTimeout(() => setState('idle'), 2000);
+    }
+
+    return (
+        <Button variant="ghost" size="sm" onClick={copy} title="Copy this issue as text for an AI agent or a message">
+            {state === 'copied' ? <Check className="size-4" /> : <Copy className="size-4" />}
+            <span className="ml-1.5 text-xs">
+                {state === 'copied' ? 'Copied' : state === 'failed' ? 'Could not copy' : 'Copy for agent'}
+            </span>
+        </Button>
+    );
+}
+
 export default function ShowIssue({
     issue,
     comments,
@@ -970,15 +1003,18 @@ export default function ShowIssue({
         <AppLayout
             title={issue.key}
             actions={
-                can.delete && (
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => router.delete(`/issues/${issue.key}`)}
-                    >
-                        <Trash2 className="size-4" />
-                    </Button>
-                )
+                <>
+                    <CopyForAgent issueKey={issue.key} />
+                    {can.delete && (
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => router.delete(`/issues/${issue.key}`)}
+                        >
+                            <Trash2 className="size-4" />
+                        </Button>
+                    )}
+                </>
             }
         >
             <Head title={`${issue.key} · ${issue.title}`} />

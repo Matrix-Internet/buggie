@@ -503,6 +503,14 @@ export default function IssuesIndex({
                     <Download className="size-3.5" />
                     Export
                 </a>
+                <a
+                    href={`/issues/export?format=md${query.query ? `&q=${encodeURIComponent(query.query)}` : ''}`}
+                    title="Download these issues as one Markdown file — description, discussion and diagnostics — to hand to an AI agent"
+                    className="flex items-center gap-1.5 rounded-lg border border-border px-2 py-1 text-xs text-ink-muted transition hover:border-border-strong hover:bg-raised hover:text-ink"
+                >
+                    <Download className="size-3.5" />
+                    For agents
+                </a>
 
                 {/* Into the project being looked at, or asks which. Staff only. */}
                 {editable && (
