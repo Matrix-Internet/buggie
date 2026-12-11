@@ -227,6 +227,12 @@ class Project extends Model
         return array_values(array_map('intval', $this->settings['triage_recipients'] ?? []));
     }
 
+    /** Whether a team has ever saved a triage list. A saved empty list means nobody. */
+    public function hasTriageRecipientList(): bool
+    {
+        return array_key_exists('triage_recipients', $this->settings ?? []);
+    }
+
     public function defaultAssignee(): BelongsTo
     {
         return $this->belongsTo(User::class, 'default_assignee_id');
