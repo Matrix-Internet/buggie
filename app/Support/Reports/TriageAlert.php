@@ -13,7 +13,7 @@ use App\Support\Tenancy\Tenancy;
  * Tells the people who triage a project that a report is waiting for them.
  *
  * The recipients are the project's own list (settings → Triage emails), or the
- * workspace's owners and admins when nobody has been named, so a project nobody has
+ * workspace's owners and admins when no list was ever saved (a saved empty list sends nothing), so a project nobody has
  * configured still reaches somebody rather than sitting unseen. Only staff, whoever is
  * on the list: a client has no inbox. Honours the person's email preference, and sends
  * once per bug — a repeat of a report already waiting is the same row in Triage.
@@ -38,6 +38,12 @@ final class TriageAlert
         }
 
         $named = $project->triageRecipientIds();
+
+        // A list somebody saved with nobody ticked means nobody. Only a project whose
+        // list was never set falls back to the owners and admins.
+        if ($named === [] && $project->hasTriageRecipientList()) {
+            return;
+        }
 
         $recipients = User::query()
             ->whereHas('workspaces', fn ($w) => $w->whereKey($workspace->id)

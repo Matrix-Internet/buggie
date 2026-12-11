@@ -69,6 +69,22 @@ class TriageAlertTest extends TestCase
     }
 
     #[Test]
+    public function a_saved_empty_list_emails_nobody(): void
+    {
+        Notification::fake();
+        [$workspace, $owner] = $this->workspaceWithMember(slug: 'acme');
+
+        $report = app(Tenancy::class)->run($workspace, fn () => Report::factory()->create([
+            'project_id' => Project::factory()->create(['settings' => ['triage_recipients' => []]])->id,
+            'error' => null,
+        ]));
+
+        ProcessIncomingReport::dispatchSync($report->id, $workspace->id);
+
+        Notification::assertNothingSent();
+    }
+
+    #[Test]
     public function an_admin_can_categorise_projects_and_a_stranger_cannot_use_the_category(): void
     {
         [$workspace, $owner] = $this->workspaceWithMember(slug: 'acme');
